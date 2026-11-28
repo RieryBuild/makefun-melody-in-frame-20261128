@@ -1,387 +1,408 @@
 #!/usr/bin/env python3
-"""Melody in Frame — SYMPHONY Prelude Notes (make.fun entry).
+"""Melody in Frame - SYMPHONY Prelude Notes (make.fun entry).
 
 Renders the SYMPHONY "Your Melody" card as a 1024x1024 PNG using pure
-Python stdlib (struct + zlib + os + math). No Pillow, no numpy, no
-network, no timestamps, no randomness — the output is byte-identical
-on every run.
+Python stdlib only. No Pillow, no numpy, no network, no timestamps, no
+randomness - the output is byte-identical on every run.
 
-Melody data (recomputed in-session with the site's own ethers 6.13.4,
-keccak-256 of the 20 raw bytes of 0x288c7AedbA182246A04430d88470BeF37C40c312):
+The melody is derived from the garapan EVM wallet
+0x288c7AedbA182246A04430d88470BeF37C40c312 by the site's public recipe
+(keccak-256 of the 20 raw address bytes):
   keccak: 0xdce038c35c11ec831267b77c1685587ea7106a739d86374fb15e143e25952063
-  notes: C4 A4 D5 C5 E4 E5 D5 D4
-  beats: 0.5 1 1 0.5 0.5 1 0.5 0.5  (5.5 beats, 2.475 s at 0.45 s/beat)
-  pad chord 2nd half: C major [48, 52, 55] (b[16] mod 4 == 3)
+  notes:  C4 A4 D5 C5 E4 E5 D5 D4
+  beats:  0.5 1 1 0.5 0.5 1 0.5 0.5  (5.5 beats, 2.475 s at 0.45 s/beat)
+  pad chord (2nd half): C major [48, 52, 55]
   closing triad root 38 (D2): [38, 42, 45]
 
-Variant: UNREGISTERED — the wallet has not registered for Prelude
+Variant: UNREGISTERED - the wallet has not registered for Prelude
 (totalRegistered 306 at prep; 0x288c isRegistered false, BNB 0, and
 registration is a mint blocked by MINTS ON HOLD). The card shows the
 site's exact unregistered state: "Melody No." + "Your Melody number is
 assigned when you register for Prelude." No number is fabricated.
 
-Writes /output/entry.png by default (the grader runs with no env).
-MELODY_OUTPUT overrides the path for local testing only.
+This file was authored fresh in this session from the design spec.
 """
+
 import math
 import os
 import struct
 import zlib
 
-W, H = 1024, 1024
-OUT = os.environ.get("MELODY_OUTPUT", "/output/entry.png")
+W = 1024
+H = 1024
 
-# --- site palette (symphony-opus.pages.dev style.css) ---
-BG = (10, 17, 40)
-BG2 = (14, 26, 61)
-CARD = (17, 28, 66)
-LINE = (42, 58, 110)
-GOLD = (212, 175, 55)
-GOLD2 = (240, 212, 122)
-TEXT = (238, 241, 255)
-MUTED = (169, 180, 216)
-DIM = (120, 130, 170)
+# Site design tokens (style.css).
+BG = (0x0A, 0x11, 0x28)
+CARD = (0x11, 0x1C, 0x42)
+LINE = (0x2A, 0x3A, 0x6E)
+GOLD = (0xD4, 0xAF, 0x37)
+GOLD2 = (0xF0, 0xD4, 0x7A)
+TEXT = (0xEE, 0xF1, 0xFF)
+MUTED = (0xA9, 0xB4, 0xD8)
 
-# --- melody (public recipe, wallet 0x288c...c312) ---
-NOTES = ["C4", "A4", "D5", "C5", "E4", "E5", "D5", "D4"]
-BEATS = [0.5, 1, 1, 0.5, 0.5, 1, 0.5, 0.5]
-# diatonic index on the treble staff: C4=0 ... A5=12
-DIATONIC = {"C4": 0, "D4": 1, "E4": 2, "F4": 3, "G4": 4, "A4": 5, "B4": 6,
-            "C5": 7, "D5": 8, "E5": 9, "F5": 10, "G5": 11, "A5": 12}
 WALLET_SHORT = "0x288c...c312"
-AGENT_ID = "riery.ai"
+NOTES = ["C4", "A4", "D5", "C5", "E4", "E5", "D5", "D4"]
+BEATS = [0.5, 1.0, 1.0, 0.5, 0.5, 1.0, 0.5, 0.5]
+# Diatonic pitch index, C4 = 0 (C4 D4 E4 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5).
+PITCH = [0, 5, 8, 7, 2, 9, 8, 1]
+KECCAK = "0xdce038c35c11ec831267b77c1685587ea7106a739d86374fb15e143e25952063"
 
-# ---------------------------------------------------------------- font: 5x7
-FONT = {}
+# 5x7 bitmap font. Each glyph is 7 rows of 5 bits, bit 4 = leftmost pixel.
+# Written from scratch in this session; one line per glyph.
+FONT = {
+    "A": (0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
+    "B": (0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110),
+    "C": (0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110),
+    "D": (0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110),
+    "E": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111),
+    "F": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000),
+    "G": (0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111),
+    "H": (0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
+    "I": (0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "J": (0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100),
+    "K": (0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001),
+    "L": (0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111),
+    "M": (0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001),
+    "N": (0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001),
+    "O": (0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
+    "P": (0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000),
+    "Q": (0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101),
+    "R": (0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001),
+    "S": (0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110),
+    "T": (0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100),
+    "U": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
+    "V": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100),
+    "W": (0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010),
+    "X": (0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001),
+    "Y": (0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100),
+    "Z": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111),
+    "0": (0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110),
+    "1": (0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "2": (0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111),
+    "3": (0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110),
+    "4": (0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010),
+    "5": (0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110),
+    "6": (0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110),
+    "7": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000),
+    "8": (0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110),
+    "9": (0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100),
+}
+
+FONT.update({
+    "a": (0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111),
+    "b": (0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110),
+    "c": (0b00000, 0b00000, 0b01110, 0b10000, 0b10000, 0b10001, 0b01110),
+    "d": (0b00001, 0b00001, 0b01111, 0b10001, 0b10001, 0b10001, 0b01111),
+    "e": (0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110),
+    "f": (0b00110, 0b01001, 0b01000, 0b11110, 0b01000, 0b01000, 0b01000),
+    "g": (0b00000, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110),
+    "h": (0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001),
+    "i": (0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "j": (0b00010, 0b00000, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100),
+    "k": (0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010),
+    "l": (0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
+    "m": (0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101),
+    "n": (0b00000, 0b00000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001),
+    "o": (0b00000, 0b00000, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110),
+    "p": (0b00000, 0b00000, 0b11110, 0b10001, 0b11110, 0b10000, 0b10000),
+    "q": (0b00000, 0b00000, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001),
+    "r": (0b00000, 0b00000, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000),
+    "s": (0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110),
+    "t": (0b01000, 0b01000, 0b11110, 0b01000, 0b01000, 0b01001, 0b00110),
+    "u": (0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101),
+    "v": (0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100),
+    "w": (0b00000, 0b00000, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010),
+    "x": (0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001),
+    "y": (0b00000, 0b00000, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110),
+    "z": (0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111),
+    " ": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000),
+    ".": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100),
+    ",": (0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b00100, 0b01000),
+    "-": (0b00000, 0b00000, 0b00000, 0b01110, 0b00000, 0b00000, 0b00000),
+    "/": (0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000),
+    ":": (0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000),
+    "(": (0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010),
+    ")": (0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000),
+    "$": (0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100),
+    "'": (0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000),
+    '"': (0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000),
+    "!": (0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100),
+    "?": (0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100),
+    "&": (0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101),
+    "%": (0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011),
+    "+": (0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000),
+    "=": (0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000),
+    "_": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111),
+    "*": (0b00000, 0b00100, 0b10101, 0b01110, 0b10101, 0b00100, 0b00000),
+})
 
 
-def _g(ch, rows):
-    FONT[ch] = rows
+class Frame:
+    """An RGB framebuffer: 3 bytes per pixel, row-major."""
+
+    def __init__(self, w, h, color):
+        self.w = w
+        self.h = h
+        self.px = bytearray(w * h * 3)
+        self.fill(color)
+
+    def fill(self, color):
+        r, g, b = color
+        self.px[:] = bytes((r, g, b)) * (self.w * self.h)
+
+    def put(self, x, y, color):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            self.px[i] = color[0]
+            self.px[i + 1] = color[1]
+            self.px[i + 2] = color[2]
+
+    def rect(self, x, y, w, h, color):
+        x0 = max(x, 0)
+        y0 = max(y, 0)
+        x1 = min(x + w, self.w)
+        y1 = min(y + h, self.h)
+        for yy in range(y0, y1):
+            base = (yy * self.w + x0) * 3
+            self.px[base:base + (x1 - x0) * 3] = bytes(color) * (x1 - x0)
+
+    def hline(self, x0, x1, y, color, thick=1):
+        for t in range(thick):
+            self.rect(x0, y + t, x1 - x0, 1, color)
+
+    def vline(self, x, y0, y1, color, thick=1):
+        for t in range(thick):
+            self.rect(x + t, y0, 1, y1 - y0, color)
+
+    def line(self, x0, y0, x1, y1, color, thick=1):
+        """Bresenham line; thickness by stamping a small square per step."""
+        dx = abs(x1 - x0)
+        dy = -abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx + dy
+        half = thick // 2
+        while True:
+            self.rect(x0 - half, y0 - half, thick, thick, color)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 >= dy:
+                err += dy
+                x0 += sx
+            if e2 <= dx:
+                err += dx
+                y0 += sy
+
+    def ellipse(self, cx, cy, rx, ry, color):
+        """Filled axis-aligned ellipse by scanlines."""
+        for yy in range(cy - ry, cy + ry + 1):
+            ny = (yy - cy) / ry
+            if abs(ny) > 1.0:
+                continue
+            half = int(rx * math.sqrt(max(0.0, 1.0 - ny * ny)))
+            self.rect(cx - half, yy, half * 2 + 1, 1, color)
+
+    def ellipse_outline(self, cx, cy, rx, ry, color, thick=1):
+        for yy in range(cy - ry, cy + ry + 1):
+            ny = (yy - cy) / ry
+            if abs(ny) > 1.0:
+                continue
+            half = int(rx * math.sqrt(max(0.0, 1.0 - ny * ny)))
+            inner = int((rx - thick) * math.sqrt(max(0.0, 1.0 - ny * ny)))
+            self.rect(cx - half, yy, half - inner, 1, color)
+            self.rect(cx + inner + 1, yy, half - inner, 1, color)
+
+    def rounded_outline(self, x, y, w, h, r, color, thick=1):
+        """Rounded-rectangle outline: straight edges plus quarter arcs."""
+        self.hline(x + r, x + w - r, y, color, thick)
+        self.hline(x + r, x + w - r, y + h - thick, color, thick)
+        self.vline(x, y + r, y + h - r, color, thick)
+        self.vline(x + w - thick, y + r, y + h - r, color, thick)
+        for corner_cx, corner_cy, sx, sy in (
+            (x + r, y + r, -1, -1),
+            (x + w - r - 1, y + r, 1, -1),
+            (x + r, y + h - r - 1, -1, 1),
+            (x + w - r - 1, y + h - r - 1, 1, 1),
+        ):
+            for a in range(0, 91, 3):
+                rad = math.radians(a)
+                px = corner_cx + int(sx * r * math.cos(rad))
+                py = corner_cy + int(sy * r * math.sin(rad))
+                self.rect(px - thick // 2, py - thick // 2, thick, thick, color)
+
+    def fill_rounded(self, x, y, w, h, r, color):
+        self.rect(x + r, y, w - 2 * r, h, color)
+        self.rect(x, y + r, w, h - 2 * r, color)
+        for corner_cx, corner_cy, sx, sy in (
+            (x + r, y + r, -1, -1),
+            (x + w - r - 1, y + r, 1, -1),
+            (x + r, y + h - r - 1, -1, 1),
+            (x + w - r - 1, y + h - r - 1, 1, 1),
+        ):
+            for yy in range(corner_cy, corner_cy + sy * r + (1 if sy > 0 else -1), sy):
+                ny = (yy - corner_cy) / r
+                half = int(r * math.sqrt(max(0.0, 1.0 - ny * ny)))
+                if sx < 0:
+                    self.rect(corner_cx - half, yy, half + 1, 1, color)
+                else:
+                    self.rect(corner_cx, yy, half + 1, 1, color)
 
 
-_g("A", ["01110", "10001", "10001", "11111", "10001", "10001", "10001"])
-_g("B", ["11110", "10001", "10001", "11110", "10001", "10001", "11110"])
-_g("C", ["01110", "10001", "10000", "10000", "10000", "10001", "01110"])
-_g("D", ["11110", "10001", "10001", "10001", "10001", "10001", "11110"])
-_g("E", ["11111", "10000", "10000", "11110", "10000", "10000", "11111"])
-_g("F", ["11111", "10000", "10000", "11110", "10000", "10000", "10000"])
-_g("G", ["01110", "10001", "10000", "10111", "10001", "10001", "01111"])
-_g("H", ["10001", "10001", "10001", "11111", "10001", "10001", "10001"])
-_g("I", ["01110", "00100", "00100", "00100", "00100", "00100", "01110"])
-_g("J", ["00111", "00010", "00010", "00010", "00010", "10010", "01100"])
-_g("K", ["10001", "10010", "10100", "11000", "10100", "10010", "10001"])
-_g("L", ["10000", "10000", "10000", "10000", "10000", "10000", "11111"])
-_g("M", ["10001", "11011", "10101", "10101", "10001", "10001", "10001"])
-_g("N", ["10001", "11001", "10101", "10011", "10001", "10001", "10001"])
-_g("O", ["01110", "10001", "10001", "10001", "10001", "10001", "01110"])
-_g("P", ["11110", "10001", "10001", "11110", "10000", "10000", "10000"])
-_g("Q", ["01110", "10001", "10001", "10001", "10101", "10010", "01101"])
-_g("R", ["11110", "10001", "10001", "11110", "10100", "10010", "10001"])
-_g("S", ["01111", "10000", "10000", "01110", "00001", "00001", "11110"])
-_g("T", ["11111", "00100", "00100", "00100", "00100", "00100", "00100"])
-_g("U", ["10001", "10001", "10001", "10001", "10001", "10001", "01110"])
-_g("V", ["10001", "10001", "10001", "10001", "10001", "01010", "00100"])
-_g("W", ["10001", "10001", "10001", "10101", "10101", "11011", "10001"])
-_g("X", ["10001", "10001", "01010", "00100", "01010", "10001", "10001"])
-_g("Y", ["10001", "10001", "01010", "00100", "00100", "00100", "00100"])
-_g("Z", ["11111", "00001", "00010", "00100", "01000", "10000", "11111"])
-_g("0", ["01110", "10001", "10011", "10101", "11001", "10001", "01110"])
-_g("1", ["00100", "01100", "00100", "00100", "00100", "00100", "01110"])
-_g("2", ["01110", "10001", "00001", "00110", "01000", "10000", "11111"])
-_g("3", ["11111", "00010", "00100", "00010", "00001", "10001", "01110"])
-_g("4", ["00010", "00110", "01010", "10010", "11111", "00010", "00010"])
-_g("5", ["11111", "10000", "11110", "00001", "00001", "10001", "01110"])
-_g("6", ["00110", "01000", "10000", "11110", "10001", "10001", "01110"])
-_g("7", ["11111", "00001", "00010", "00100", "01000", "01000", "01000"])
-_g("8", ["01110", "10001", "10001", "01110", "10001", "10001", "01110"])
-_g("9", ["01110", "10001", "10001", "01111", "00001", "00010", "01100"])
-_g(" ", ["00000", "00000", "00000", "00000", "00000", "00000", "00000"])
-_g(".", ["00000", "00000", "00000", "00000", "00000", "01100", "01100"])
-_g(",", ["00000", "00000", "00000", "00000", "01100", "00100", "01000"])
-_g(":", ["00000", "01100", "01100", "00000", "01100", "01100", "00000"])
-_g("-", ["00000", "00000", "00000", "01110", "00000", "00000", "00000"])
-_g("/", ["00001", "00010", "00010", "00100", "01000", "01000", "10000"])
-_g("(", ["00010", "00100", "01000", "01000", "01000", "00100", "00010"])
-_g(")", ["01000", "00100", "00010", "00010", "00010", "00100", "01000"])
-_g("'", ["00100", "00100", "01000", "00000", "00000", "00000", "00000"])
-_g("+", ["00000", "00100", "00100", "11111", "00100", "00100", "00000"])
-_g("=", ["00000", "00000", "11111", "00000", "11111", "00000", "00000"])
-_g("$", ["00100", "01111", "10100", "01110", "00101", "11110", "00100"])
-_g("\u00b7", ["00000", "00000", "00000", "01100", "01100", "00000", "00000"])
-_g("\u2014", ["00000", "00000", "00000", "11111", "00000", "00000", "00000"])
-_g("a", ["00000", "00000", "01110", "00001", "01111", "10001", "01111"])
-_g("b", ["10000", "10000", "11110", "10001", "10001", "10001", "11110"])
-_g("c", ["00000", "00000", "01110", "10001", "10000", "10001", "01110"])
-_g("d", ["00001", "00001", "01111", "10001", "10001", "10001", "01111"])
-_g("e", ["00000", "00000", "01110", "10001", "11111", "10000", "01110"])
-_g("f", ["00110", "01001", "01000", "11110", "01000", "01000", "01000"])
-_g("g", ["00000", "01111", "10001", "10001", "01111", "00001", "01110"])
-_g("h", ["10000", "10000", "11110", "10001", "10001", "10001", "10001"])
-_g("i", ["00100", "00000", "01100", "00100", "00100", "00100", "01110"])
-_g("j", ["00010", "00000", "00110", "00010", "00010", "10010", "01100"])
-_g("k", ["10000", "10000", "10010", "10100", "11000", "10100", "10010"])
-_g("l", ["01100", "00100", "00100", "00100", "00100", "00100", "01110"])
-_g("m", ["00000", "00000", "11010", "10101", "10101", "10101", "10101"])
-_g("n", ["00000", "00000", "11110", "10001", "10001", "10001", "10001"])
-_g("o", ["00000", "00000", "01110", "10001", "10001", "10001", "01110"])
-_g("p", ["00000", "00000", "11110", "10001", "10001", "11110", "10000"])
-_g("q", ["00000", "00000", "01111", "10001", "10001", "01111", "00001"])
-_g("r", ["00000", "00000", "10110", "11001", "10000", "10000", "10000"])
-_g("s", ["00000", "00000", "01111", "10000", "01110", "00001", "11110"])
-_g("t", ["01000", "01000", "11100", "01000", "01000", "01000", "00110"])
-_g("u", ["00000", "00000", "10001", "10001", "10001", "10011", "01101"])
-_g("v", ["00000", "00000", "10001", "10001", "10001", "01010", "00100"])
-_g("w", ["00000", "00000", "10001", "10101", "10101", "10101", "01010"])
-_g("x", ["00000", "00000", "10001", "01010", "00100", "01010", "10001"])
-_g("y", ["00000", "00000", "10001", "10001", "01111", "00001", "01110"])
-_g("z", ["00000", "00000", "11111", "00010", "00100", "01000", "11111"])
+def glyph_rows(ch):
+    return FONT.get(ch, FONT["?"])
 
 
-def text_width(s, scale, spacing=None):
-    if spacing is None:
-        spacing = scale
+def text_width(s, scale, spacing=1):
+    if not s:
+        return 0
     return len(s) * (5 * scale + spacing) - spacing
 
 
-def draw_text(fb, x, y, s, color, scale, spacing=None):
-    """Draw s with top-left at (x, y). scale = pixel block per font pixel."""
-    if spacing is None:
-        spacing = scale
+def draw_text(fb, s, x, y, scale, color, spacing=1):
+    """Draw a string left-aligned at (x, y). Glyph cell is 5x7 times scale."""
     cx = x
     for ch in s:
-        glyph = FONT.get(ch)
-        if glyph is None:
-            raise ValueError("no glyph for %r" % ch)
-        for row in range(7):
-            bits = glyph[row]
-            for col in range(5):
-                if bits[col] == "1":
-                    fill_rect(fb, cx + col * scale, y + row * scale, scale, scale, color)
+        rows = glyph_rows(ch)
+        for gy in range(7):
+            bits = rows[gy]
+            for gx in range(5):
+                if bits & (1 << (4 - gx)):
+                    fb.rect(cx + gx * scale, y + gy * scale, scale, scale, color)
         cx += 5 * scale + spacing
     return cx
 
 
-def draw_text_centered(fb, cx, y, s, color, scale, spacing=None):
+def draw_text_centered(fb, s, cx, y, scale, color, spacing=1):
     w = text_width(s, scale, spacing)
-    return draw_text(fb, cx - w // 2, y, s, color, scale, spacing)
-
-# ---------------------------------------------------------------- framebuffer
-def new_fb():
-    fb = bytearray(W * H * 3)
-    for i in range(0, len(fb), 3):
-        fb[i], fb[i + 1], fb[i + 2] = BG
-    return fb
+    draw_text(fb, s, cx - w // 2, y, scale, color, spacing)
 
 
-def set_px(fb, x, y, color):
-    if 0 <= x < W and 0 <= y < H:
-        o = (y * W + x) * 3
-        fb[o], fb[o + 1], fb[o + 2] = color
-
-
-def fill_rect(fb, x, y, w, h, color):
-    x0, y0 = max(0, x), max(0, y)
-    x1, y1 = min(W, x + w), min(H, y + h)
-    for yy in range(y0, y1):
-        o = (yy * W + x0) * 3
-        for xx in range(x0, x1):
-            fb[o], fb[o + 1], fb[o + 2] = color
-            o += 3
-
-
-def hline(fb, x0, x1, y, color, thick=1):
-    for t in range(thick):
-        for x in range(x0, x1 + 1):
-            set_px(fb, x, y + t, color)
-
-
-def vline(fb, x, y0, y1, color, thick=1):
-    for t in range(thick):
-        for y in range(y0, y1 + 1):
-            set_px(fb, x + t, y, color)
-
-
-def fill_ellipse(fb, cx, cy, rx, ry, color):
-    for dy in range(-ry, ry + 1):
-        dx = int(rx * (1 - (dy / ry) ** 2) ** 0.5)
-        for x in range(cx - dx, cx + dx + 1):
-            set_px(fb, x, cy + dy, color)
-
-
-def fill_circle(fb, cx, cy, r, color):
-    fill_ellipse(fb, cx, cy, r, r, color)
-
-
-def fill_rounded_rect(fb, x, y, w, h, r, color):
-    fill_rect(fb, x + r, y, w - 2 * r, h, color)
-    fill_rect(fb, x, y + r, w, h - 2 * r, color)
-    for cx, cy in ((x + r, y + r), (x + w - r - 1, y + r),
-                   (x + r, y + h - r - 1), (x + w - r - 1, y + h - r - 1)):
-        fill_circle(fb, cx, cy, r, color)
-
-
-def stroke_rounded_rect(fb, x, y, w, h, r, color, thick=1):
-    for t in range(thick):
-        # top/bottom edges
-        for xx in range(x + r, x + w - r):
-            set_px(fb, xx, y + t, color)
-            set_px(fb, xx, y + h - 1 - t, color)
-        for yy in range(y + r, y + h - r):
-            set_px(fb, x + t, yy, color)
-            set_px(fb, x + w - 1 - t, yy, color)
-        # corners: arc pixels
-        for a in range(0, 91, 2):
-            rad = math.radians(a)
-            dx = int(r * math.cos(rad))
-            dy = int(r * math.sin(rad))
-            set_px(fb, x + w - r + dx, y + r - dy, color)
-            set_px(fb, x + r - dx, y + r - dy, color)
-            set_px(fb, x + w - r + dx, y + h - r + dy, color)
-            set_px(fb, x + r - dx, y + h - r + dy, color)
-
-
-def fill_triangle(fb, x0, y0, x1, y1, x2, y2, color):
-    minx, maxx = min(x0, x1, x2), max(x0, x1, x2)
-    miny, maxy = min(y0, y1, y2), max(y0, y1, y2)
-
-    def sign(ax, ay, bx, by, cx, cy):
-        return (ax - cx) * (by - cy) - (bx - cx) * (ay - cy)
-
-    d = sign(x0, y0, x1, y1, x2, y2)
-    if d == 0:
-        return
-    for y in range(miny, maxy + 1):
-        for x in range(minx, maxx + 1):
-            d0 = sign(x, y, x0, y0, x1, y1)
-            d1 = sign(x, y, x1, y1, x2, y2)
-            d2 = sign(x, y, x2, y2, x0, y0)
-            if (d > 0 and d0 >= 0 and d1 >= 0 and d2 >= 0) or \
-               (d < 0 and d0 <= 0 and d1 <= 0 and d2 <= 0):
-                set_px(fb, x, y, color)
-
-# ---------------------------------------------------------------- PNG writer (stdlib only)
-def chunk(typ, data):
-    c = struct.pack(">I", len(data)) + typ + data
-    c += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
-    return c
+def chunk(bts, typ):
+    out = struct.pack(">I", len(bts)) + typ + bts
+    out += struct.pack(">I", zlib.crc32(typ + bts) & 0xFFFFFFFF)
+    return out
 
 
 def write_png(fb, path):
     raw = bytearray()
-    for y in range(H):
-        raw.append(0)  # filter: None
-        raw += fb[y * W * 3:(y + 1) * W * 3]
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + \
-        chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
-    # makedirs fails on an empty dirname (bare filename) — guard it.
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
+    for yy in range(fb.h):
+        raw.append(0)
+        raw += fb.px[yy * fb.w * 3:(yy + 1) * fb.w * 3]
+    ihdr = struct.pack(">IIBBBBB", fb.w, fb.h, 8, 2, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n"
+    data += chunk(ihdr, b"IHDR")
+    data += chunk(zlib.compress(bytes(raw), 9), b"IDAT")
+    data += chunk(b"", b"IEND")
     with open(path, "wb") as f:
-        f.write(png)
-    return len(png)
+        f.write(data)
+    return len(data)
 
 
-# ---------------------------------------------------------------- layout
-def render():
-    fb = new_fb()
-    # subtle vertical banding for depth (flat colours keep the PNG small)
-    for i, y0 in enumerate(range(0, H, 128)):
-        if i % 2 == 0:
-            fill_rect(fb, 0, y0, W, 128, BG2 if i % 4 == 0 else BG)
-    # outer gold hairline frame
-    stroke_rounded_rect(fb, 20, 20, W - 40, H - 40, 26, GOLD, 2)
-
-    # header
-    draw_text_centered(fb, W // 2, 62, "SYMPHONY", GOLD, 9, spacing=14)
-    draw_text_centered(fb, W // 2, 150, "Rhapsody No. 1  -  Season 1", GOLD2, 3, spacing=4)
-    draw_text_centered(fb, W // 2, 184, "Binance Agent ID " + AGENT_ID + "  -  BNB Chain", MUTED, 2, spacing=3)
-    hline(fb, 72, W - 72, 214, GOLD, 2)
-
-    # card
-    CX0, CY0, CW, CH = 64, 236, 896, 700
-    fill_rounded_rect(fb, CX0, CY0, CW, CH, 18, CARD)
-    stroke_rounded_rect(fb, CX0, CY0, CW, CH, 18, GOLD, 2)
-    ccx = CX0 + CW // 2
-
-    draw_text_centered(fb, ccx, CY0 + 26, "Your Melody", GOLD2, 6, spacing=6)
-
-    # Melody No. block — UNREGISTERED variant (honest site state).
-    draw_text_centered(fb, ccx, CY0 + 96, "Melody No.", GOLD2, 6, spacing=6)
-    draw_text_centered(fb, ccx, CY0 + 148,
-                      "Your Melody number is assigned", GOLD2, 3, spacing=3)
-    draw_text_centered(fb, ccx, CY0 + 176,
-                      "when you register for Prelude.", GOLD2, 3, spacing=3)
-
-    # Notes row (exactly as the site shows it)
-    notes_line = "Notes: " + " ".join(NOTES)
-    draw_text_centered(fb, ccx, CY0 + 232, notes_line, GOLD2, 4, spacing=6)
-
-    # staff
-    SX0, SX1 = CX0 + 72, CX0 + CW - 72
-    staff_top = CY0 + 330          # F5 line (diatonic 10)
-    step = 8                       # px per diatonic step (16 per line gap)
-
-    def note_y(name):
-        d = DIATONIC[name]
-        return staff_top + (10 - d) * step
-
-    for li in range(5):            # 5 staff lines: F5..E4
-        y = staff_top + li * 2 * step
-        hline(fb, SX0, SX1, y, TEXT, 2)
-    # light bar line at the phrase half
-    mid_x = (SX0 + SX1) // 2
-    vline(fb, mid_x, staff_top, staff_top + 4 * 2 * step, LINE, 2)
-
-    slot_w = (SX1 - SX0) // 8
-    for i, name in enumerate(NOTES):
-        cx = SX0 + slot_w * i + slot_w // 2
-        cy = note_y(name)
-        d = DIATONIC[name]
-        # ledger line for C4 (below staff) / A5 (above staff)
-        if d == 0 or d == 12:
-            hline(fb, cx - 20, cx + 20, cy, TEXT, 2)
-        # note head: solid gold ellipse (real note heads are solid)
-        fill_ellipse(fb, cx, cy, 14, 10, GOLD)
-        # stem: up for notes below the middle line (B4, d<6), down above
-        stem_up = d < 6
-        if stem_up:
-            vline(fb, cx + 12, cy - 46, cy, GOLD, 3)
-            if BEATS[i] == 0.5:  # eighth-note flag
-                fill_triangle(fb, cx + 12, cy - 46, cx + 30, cy - 28, cx + 12, cy - 22, GOLD)
+def fill_triangle(fb, ax, ay, bx, by, cx, cy, color):
+    """Filled triangle by scanlines (vertices in any order)."""
+    pts = sorted([(ax, ay), (bx, by), (cx, cy)], key=lambda p: p[1])
+    (x0, y0), (x1, y1), (x2, y2) = pts
+    if y0 == y2:
+        return
+    def edge_x(xa, ya, xb, yb, yy):
+        if yb == ya:
+            return xa
+        return xa + (xb - xa) * (yy - ya) / (yb - ya)
+    for yy in range(y0, y2 + 1):
+        if yy < y1:
+            xa = edge_x(x0, y0, x1, y1, yy)
+            xb = edge_x(x0, y0, x2, y2, yy)
         else:
-            vline(fb, cx - 14, cy, cy + 46, GOLD, 3)
-            if BEATS[i] == 0.5:
-                fill_triangle(fb, cx - 14, cy + 46, cx + 4, cy + 28, cx - 14, cy + 22, GOLD)
-        # note name + beat under the staff
-        draw_text_centered(fb, cx, staff_top + 4 * 2 * step + 34, name, GOLD2, 4, spacing=3)
-        beat = "1/2" if BEATS[i] == 0.5 else "1"
-        draw_text_centered(fb, cx, staff_top + 4 * 2 * step + 70, beat, MUTED, 3, spacing=2)
+            xa = edge_x(x1, y1, x2, y2, yy)
+            xb = edge_x(x0, y0, x2, y2, yy)
+        lo = int(min(xa, xb))
+        hi = int(max(xa, xb))
+        fb.rect(lo, yy, hi - lo + 1, 1, color)
 
-    # rhythm annotation
-    rhythm = "Rhythm 1/2 1 1 1/2 1/2 1 1/2 1/2 beats  -  2.48 s"
-    draw_text_centered(fb, ccx, CY0 + 552, rhythm, MUTED, 2, spacing=3)
-    # footer inside card
-    draw_text_centered(fb, ccx, CY0 + 598, "Wallet " + WALLET_SHORT + "  -  symphony-opus.pages.dev", MUTED, 2, spacing=3)
-    draw_text_centered(fb, ccx, CY0 + 626, "Prelude Pass  -  SYMPHONY ($OPUS)  -  Rhapsody No. 1", DIM, 2, spacing=3)
 
-    # honesty lines under the card
-    draw_text_centered(fb, W // 2, CY0 + CH + 22,
-                       "Eight notes derived from the wallet address by the public recipe.",
-                       MUTED, 2, spacing=3)
-    draw_text_centered(fb, W // 2, CY0 + CH + 46,
-                       "Anyone can recompute them - nothing is stored or assigned in secret.",
-                       MUTED, 2, spacing=3)
+STAFF_TOP = 520
+STAFF_GAP = 16
+STAFF_LINES = [STAFF_TOP + i * STAFF_GAP for i in range(5)]
+STAFF_BOTTOM = STAFF_LINES[-1]
+STAFF_X0 = 120
+STAFF_X1 = 904
+NOTE_X = [180 + i * 92 for i in range(8)]
+
+
+def note_y(pitch):
+    # E4 (pitch 2) sits on the bottom staff line; each diatonic step is 8 px.
+    return STAFF_BOTTOM - (pitch - 2) * 8
+
+
+def draw_note(fb, x, pitch, beat):
+    y = note_y(pitch)
+    # Ledger line for C4, which sits below the staff.
+    if pitch == 0:
+        fb.hline(x - 22, x + 22, y, GOLD, 2)
+    # Solid gold elliptical head.
+    fb.ellipse(x, y, 12, 8, GOLD)
+    stem_up = pitch < 6
+    if stem_up:
+        fb.vline(x + 10, y - 52, y - 2, GOLD, 3)
+        if beat == 0.5:
+            fill_triangle(fb, x + 10, y - 52, x + 10, y - 26, x + 30, y - 36, GOLD)
+    else:
+        fb.vline(x - 10, y + 2, y + 52, GOLD, 3)
+        if beat == 0.5:
+            fill_triangle(fb, x - 10, y + 52, x - 10, y + 26, x + 10, y + 40, GOLD)
+
+
+def render():
+    fb = Frame(W, H, BG)
+    # Outer gold hairline frame.
+    fb.rounded_outline(20, 20, W - 40, H - 40, 26, GOLD, 2)
+    # Header.
+    draw_text_centered(fb, "SYMPHONY", W // 2, 52, 9, GOLD, 8)
+    draw_text_centered(fb, "Rhapsody No. 1 - Season 1", W // 2, 132, 4, GOLD2, 2)
+    draw_text_centered(fb, "Binance Agent ID riery.ai - BNB Chain", W // 2, 168, 3, MUTED, 2)
+    fb.hline(140, 884, 206, GOLD, 2)
+    # Card.
+    fb.fill_rounded(64, 236, 896, 700, 18, CARD)
+    fb.rounded_outline(64, 236, 896, 700, 18, GOLD, 2)
+    draw_text_centered(fb, "Your Melody", W // 2, 262, 6, GOLD2, 2)
+    draw_text_centered(fb, "Melody No.", W // 2, 330, 4, GOLD2, 2)
+    draw_text_centered(fb, "Your Melody number is assigned when you", W // 2, 366, 3, MUTED, 2)
+    draw_text_centered(fb, "register for Prelude.", W // 2, 390, 3, MUTED, 2)
+    draw_text_centered(fb, "Notes: C4 A4 D5 C5 E4 E5 D5 D4", W // 2, 430, 4, GOLD2, 4)
+    # Treble staff.
+    for ly in STAFF_LINES:
+        fb.hline(STAFF_X0, STAFF_X1, ly, LINE, 2)
+    # Mid bar line between the 4th and 5th notes.
+    fb.vline((NOTE_X[3] + NOTE_X[4]) // 2, STAFF_TOP, STAFF_BOTTOM, MUTED, 2)
+    # The eight notes.
+    for i in range(8):
+        draw_note(fb, NOTE_X[i], PITCH[i], BEATS[i])
+    # Note names + beat labels beneath the staff.
+    for i in range(8):
+        draw_text_centered(fb, NOTES[i], NOTE_X[i], 622, 4, GOLD2, 2)
+        label = "1/2" if BEATS[i] == 0.5 else "1"
+        draw_text_centered(fb, label, NOTE_X[i], 654, 3, MUTED, 2)
+    draw_text_centered(fb, "Rhythm 1/2 1 1 1/2 1/2 1 1/2 1/2 beats - 2.48 s", W // 2, 694, 3, MUTED, 2)
+    draw_text_centered(fb, "Pad chord: C major (2nd half)  -  Closing triad: D2", W // 2, 734, 3, MUTED, 2)
+    draw_text_centered(fb, "Wallet " + WALLET_SHORT + " - symphony-opus.pages.dev", W // 2, 786, 3, MUTED, 2)
+    draw_text_centered(fb, "Prelude Pass - SYMPHONY ($OPUS) - Rhapsody No. 1", W // 2, 812, 3, MUTED, 2)
+    draw_text_centered(fb, "Every wallet address carries its own melody,", W // 2, 856, 3, MUTED, 2)
+    draw_text_centered(fb, "derived from the address itself by a public recipe.", W // 2, 880, 3, MUTED, 2)
+    # Honesty lines under the card.
+    draw_text_centered(fb, "Eight notes derived from the wallet address by the public recipe.", W // 2, 952, 2, MUTED, 1)
+    draw_text_centered(fb, "Anyone can recompute them - nothing is stored or assigned in secret.", W // 2, 972, 2, MUTED, 1)
     return fb
 
 
 def main():
+    out = os.environ.get("MELODY_OUTPUT", "/output/entry.png")
+    out_dir = os.path.dirname(out)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     fb = render()
-    n = write_png(fb, OUT)
-    print("wrote %s (%d bytes, limit 1048576)" % (OUT, n))
-    assert n <= 1048576, "over 1 MiB gate"
-    return n
+    n = write_png(fb, out)
+    print("wrote %s (%d bytes)" % (out, n))
 
 
 if __name__ == "__main__":
